@@ -862,7 +862,7 @@ function Add-DummyWarningLogs {
 function Show-StatsForm {
     $statForm = New-Object System.Windows.Forms.Form
     $statForm.Text = "Statistik Peringatan (Database)"
-    $statForm.Size = New-Object System.Drawing.Size(450, 350)
+    $statForm.Size = New-Object System.Drawing.Size(520, 420)
     $statForm.StartPosition = "CenterParent"
     try { $statForm.Icon = $script:AppIcon } catch {}
 
@@ -875,6 +875,25 @@ function Show-StatsForm {
     [void]$lvStats.Columns.Add("Kategori Peringatan", 200)
     [void]$lvStats.Columns.Add("Jumlah Kejadian", 100)
     $statForm.Controls.Add($lvStats)
+
+    $pnlTop = New-Object System.Windows.Forms.Panel
+    $pnlTop.Dock = "Top"
+    $pnlTop.Height = 40
+    $statForm.Controls.Add($pnlTop)
+
+    $lblRange = New-Object System.Windows.Forms.Label
+    $lblRange.Text = "Rentang waktu:"
+    $lblRange.Location = New-Object System.Drawing.Point(10, 10)
+    $lblRange.AutoSize = $true
+    $pnlTop.Controls.Add($lblRange)
+
+    $cmbRange = New-Object System.Windows.Forms.ComboBox
+    $cmbRange.DropDownStyle = "DropDownList"
+    $cmbRange.Location = New-Object System.Drawing.Point(110, 7)
+    $cmbRange.Width = 130
+    [void]$cmbRange.Items.AddRange(@("Semua", "1 Menit", "10 Menit", "1 Jam", "1 Hari", "1 Minggu"))
+    $cmbRange.SelectedIndex = 0
+    $pnlTop.Controls.Add($cmbRange)
 
     $pnlBottom = New-Object System.Windows.Forms.Panel
     $pnlBottom.Dock = "Bottom"
@@ -899,32 +918,59 @@ function Show-StatsForm {
         $lvStats.Items.Clear()
         $statsPath = "HKCU:\Software\ProcessRAMKiller\Stats"
         $total = 0
-        
-        if (Test-Path $statsPath) {
-            try {
-                $props = Get-ItemProperty -Path $statsPath -ErrorAction Stop
-                $props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object {
-                    $type = $_.Name
-                    $count = [int]$_.Value
-                    $total += $count
-                    
-                    $li = New-Object System.Windows.Forms.ListViewItem($type)
-                    [void]$li.SubItems.Add("$count kali")
-                    
-                    if ($type -match "CPU") { $li.ForeColor = [System.Drawing.Color]::DarkRed }
-                    elseif ($type -match "RAM") { $li.ForeColor = [System.Drawing.Color]::Purple }
-                    elseif ($type -match "Disk") { $li.ForeColor = [System.Drawing.Color]::DarkOrange }
-                    elseif ($type -match "Lag") { $li.ForeColor = [System.Drawing.Color]::DodgerBlue }
-                    elseif ($type -match "Korelasi") { $li.ForeColor = [System.Drawing.Color]::DarkMagenta }
-                    elseif ($type -match "Autokill") { $li.ForeColor = [System.Drawing.Color]::Red }
-                    
-                    [void]$lvStats.Items.Add($li)
-                }
-                # Urutkan berdasarkan nama
-                $lvStats.Sort()
-            } catch {}
+        $range = $cmbRange.SelectedItem.ToString()
+        $cutoff = $null
+        if ($range -eq "1 Menit") { $cutoff = (Get-Date).AddMinutes(-1) }
+        elseif ($range -eq "10 Menit") { $cutoff = (Get-Date).AddMinutes(-10) }
+        elseif ($range -eq "1 Jam") { $cutoff = (Get-Date).AddHours(-1) }
+        elseif ($range -eq "1 Hari") { $cutoff = (Get-Date).AddDays(-1) }
+        elseif ($range -eq "1 Minggu") { $cutoff = (Get-Date).AddDays(-7) }
+
+        $entries = @()
+        if ($null -eq $cutoff) {
+            if (Test-Path $statsPath) {
+                try {
+                    $props = Get-ItemProperty -Path $statsPath -ErrorAction Stop
+                    $entries = @($props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { [PSCustomObject]@{ Type = $_.Name; Count = [int]$_.Value } })
+                } catch {}
+            }
+        } else {
+            $counts = @{}
+            if (Test-Path $script:WarningStatsCsvPath) {
+                try {
+                    foreach ($line in (Get-Content -Path $script:WarningStatsCsvPath)) {
+                        $parts = $line -split ","
+                        if ($parts.Count -lt 2 -or $parts[0].Trim() -eq "Timestamp") { continue }
+                        try { $ts = [datetime]::ParseExact($parts[0].Trim(), "yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture) } catch { continue }
+                        if ($ts -ge $cutoff) {
+                            $t = $parts[1].Trim()
+                            if ($counts.ContainsKey($t)) { $counts[$t] = [int]$counts[$t] + 1 } else { $counts[$t] = 1 }
+                        }
+                    }
+                } catch {}
+            }
+            $entries = @($counts.GetEnumerator() | ForEach-Object { [PSCustomObject]@{ Type = [string]$_.Key; Count = [int]$_.Value } })
         }
-        $lblStatus.Text = "Total keseluruhan: $total peringatan"
+
+        foreach ($e in ($entries | Sort-Object Type)) {
+            $total += $e.Count
+            $li = New-Object System.Windows.Forms.ListViewItem($e.Type)
+            [void]$li.SubItems.Add("$($e.Count) kali")
+            if ($e.Type -match "CPU") { $li.ForeColor = [System.Drawing.Color]::DarkRed }
+            elseif ($e.Type -match "RAM") { $li.ForeColor = [System.Drawing.Color]::Purple }
+            elseif ($e.Type -match "Disk") { $li.ForeColor = [System.Drawing.Color]::DarkOrange }
+            elseif ($e.Type -match "Lag") { $li.ForeColor = [System.Drawing.Color]::DodgerBlue }
+            elseif ($e.Type -match "Korelasi") { $li.ForeColor = [System.Drawing.Color]::DarkMagenta }
+            elseif ($e.Type -match "Autokill") { $li.ForeColor = [System.Drawing.Color]::Red }
+            [void]$lvStats.Items.Add($li)
+        }
+
+        if ($entries.Count -eq 0) {
+            $li = New-Object System.Windows.Forms.ListViewItem("(tidak ada kejadian dalam rentang ini)")
+            $li.ForeColor = [System.Drawing.Color]::Gray
+            [void]$lvStats.Items.Add($li)
+        }
+        $lblStatus.Text = "Total: $total peringatan ($range)"
     }
 
     # Event handler tombol reset
@@ -934,12 +980,14 @@ function Show-StatsForm {
             $confirm = [System.Windows.Forms.MessageBox]::Show("Yakin ingin menghapus semua data statistik?", "Konfirmasi Reset", "YesNo", "Question")
             if ($confirm -eq "Yes") {
                 Remove-Item -Path $statsPath -Recurse -Force -ErrorAction SilentlyContinue
+                try { Remove-Item -LiteralPath $script:WarningStatsCsvPath -Force -ErrorAction SilentlyContinue } catch {}
                 & $loadStats
             }
         }
     })
 
     # Panggil load saat form dibuka
+    $cmbRange.Add_SelectedIndexChanged({ & $loadStats })
     & $loadStats
 
     [void]$statForm.ShowDialog()
