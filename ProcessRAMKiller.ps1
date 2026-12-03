@@ -1110,6 +1110,22 @@ $tabPage4 = New-Object System.Windows.Forms.TabPage
 $tabPage4.Text = "Monitor Disk"
 $tabControl.Controls.Add($tabPage4)
 
+
+# ------ Scan otomatis setiap kali user berpindah ke Tab 1 atau Tab 2 ------
+$script:TabSwitchScanning = $false
+$tabControl.Add_SelectedIndexChanged({
+    if ($script:TabSwitchScanning) { return }
+    if ($tabControl.SelectedTab -eq $tabPage1 -or $tabControl.SelectedTab -eq $tabPage2) {
+        $script:TabSwitchScanning = $true
+        try {
+            if ($tabControl.SelectedTab -eq $tabPage1) { Scan-BrowserProcesses }
+            elseif ($tabControl.SelectedTab -eq $tabPage2) { Scan-TopProcesses }
+        } finally {
+            $script:TabSwitchScanning = $false
+        }
+    }
+})
+
 # =========================================================================
 # ==================== TAB 1: BROWSER PROCESS KILLER (PID via WMI) =======
 # ==== Chrome, Edge, Firefox - deteksi proses Tab & Ekstensi per browser ====
@@ -2186,6 +2202,64 @@ $lstAlertLog.Add_DrawItem({
     $e.Graphics.DrawString($text, $e.Font, $brush, $e.Bounds.X + 2, $e.Bounds.Y + 1)
     $brush.Dispose()
     $e.DrawFocusRectangle()
+})
+
+function Show-AlertHistoryDetail {
+    param([string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return }
+
+    $waktu = ""
+    $kategori = ""
+    $pesan = $Line
+    if ($Line -match '^\[(\d{2}:\d{2}:\d{2})\]\s*\[([^\]]+)\]\s*(.*)$') {
+        $waktu = $Matches[1]
+        $kategori = $Matches[2]
+        $pesan = $Matches[3]
+    }
+
+    $statusNow = ""
+    if ($pesan -match '\(PID (\d+)\)') {
+        $procId = [int]$Matches[1]
+        $proc = $null
+        try { $proc = Get-Process -Id $procId -ErrorAction Stop } catch {}
+        if ($proc) {
+            $ramNow = [math]::Round($proc.WorkingSet64 / 1MB, 1)
+            $cpuNow = 0.0
+            try { $cpuNow = [math]::Round($proc.CPU, 1) } catch { $cpuNow = 0.0 }
+            $statusNow = "Status proses saat ini: MASIH BERJALAN -- $($proc.ProcessName) (PID $procId), RAM sekarang: $ramNow MB, total CPU time: $cpuNow detik."
+        } else {
+            $statusNow = "Status proses saat ini: SUDAH TIDAK BERJALAN (PID $procId sudah berakhir)."
+        }
+    }
+
+    $detailForm = New-Object System.Windows.Forms.Form
+    $detailForm.Text = "Detail Riwayat Peringatan"
+    $detailForm.Size = New-Object System.Drawing.Size(520, 260)
+    $detailForm.StartPosition = "CenterParent"
+    $detailForm.FormBorderStyle = "FixedDialog"
+    $detailForm.MaximizeBox = $false
+    try { $detailForm.Icon = $script:AppIcon } catch {}
+
+    $txt = New-Object System.Windows.Forms.TextBox
+    $txt.Multiline = $true
+    $txt.ReadOnly = $true
+    $txt.ScrollBars = "Vertical"
+    $txt.Dock = "Fill"
+    $txt.Font = New-Object System.Drawing.Font("Consolas", 9.5)
+    $txt.Text = "Waktu    : $waktu`r`nKategori : $kategori`r`n`r`nPesan lengkap:`r`n$pesan`r`n`r`n$statusNow"
+    $detailForm.Controls.Add($txt)
+
+    [void]$detailForm.ShowDialog($form)
+    $detailForm.Dispose()
+}
+
+$lstAlertLog.Add_MouseClick({
+    param($sender, $e)
+    if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+    $idx = $lstAlertLog.IndexFromPoint($e.Location)
+    if ($idx -ge 0 -and $idx -lt $lstAlertLog.Items.Count) {
+        try { Show-AlertHistoryDetail -Line $lstAlertLog.Items[$idx].ToString() } catch {}
+    }
 })
 
 $btnKillSuspect = New-Object System.Windows.Forms.Button
