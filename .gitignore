@@ -1,0 +1,7 @@
+# Abaikan SEMUA file secara default
+*
+
+# Kecualikan file yang ingin di-track
+!.gitignore
+!ProcessRAMKiller.ps1
+!ProcessRAMKiller.ico
