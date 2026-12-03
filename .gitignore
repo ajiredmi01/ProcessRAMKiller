@@ -3,5 +3,6 @@
 
 # Kecualikan file yang ingin di-track
 !.gitignore
+!.gitattributes
 !ProcessRAMKiller.ps1
 !ProcessRAMKiller.ico
