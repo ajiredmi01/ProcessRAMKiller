@@ -1139,7 +1139,7 @@ $numMax.Location = New-Object System.Drawing.Point(375, 18)
 $numMax.Width = 80
 $numMax.Minimum = 0
 $numMax.Maximum = 100000
-$numMax.Value = 200
+$numMax.Value = 8192
 $tabPage1.Controls.Add($numMax)
 
 # ------ Pilih browser mana saja yang mau ikut di-scan
@@ -1539,11 +1539,11 @@ function Scan-BrowserProcesses {
     $rawProcs = Get-CimInstance Win32_Process -Filter $filter -ErrorAction SilentlyContinue
 
     $results = @()
+    $outOfRange = 0
 
     foreach ($p in $rawProcs) {
         if ($p.ProcessId -eq $script:MyPid) { continue }
         if (-not $p.CommandLine) { continue }
-        if ($p.WorkingSetSize -lt $minBytes -or $p.WorkingSetSize -gt $maxBytes) { continue }
 
         $browserLabel = $null
         $procType = $null
@@ -1581,20 +1581,27 @@ function Scan-BrowserProcesses {
             }
         }
 
-        if ($browserLabel) {
-            $results += [PSCustomObject]@{
-                PID     = $p.ProcessId
-                Browser = $browserLabel
-                Type    = $procType
-                RamMb   = [math]::Round($p.WorkingSetSize / 1MB, 2)
-            }
+        if (-not $browserLabel) { continue }
+
+        $ramBytes = $null
+        try { $ramBytes = (Get-Process -Id $p.ProcessId -ErrorAction Stop).WorkingSet64 } catch {}
+        if (-not $ramBytes -or $ramBytes -le 0) { $ramBytes = $p.WorkingSetSize }
+        if (-not $ramBytes) { $ramBytes = 0 }
+
+        if ($ramBytes -lt $minBytes -or $ramBytes -gt $maxBytes) { $outOfRange++; continue }
+
+        $results += [PSCustomObject]@{
+            PID     = $p.ProcessId
+            Browser = $browserLabel
+            Type    = $procType
+            RamMb   = [math]::Round($ramBytes / 1MB, 2)
         }
     }
 
     $results = $results | Sort-Object RamMb -Descending
 
     if ($results.Count -eq 0) {
-        $lblStatus.Text = "Tidak ditemukan proses TAB/Ekstensi browser dengan RAM $($numMin.Value) MB - $($numMax.Value) MB."
+        $lblStatus.Text = "Tidak ditemukan proses TAB/Ekstensi dalam rentang RAM $($numMin.Value) - $($numMax.Value) MB. $($outOfRange) proses Tab/Ekstensi terdeteksi tapi di luar rentang -- naikkan 'RAM Maks (MB)' untuk melihat proses besar."
         $lblStatus.ForeColor = [System.Drawing.Color]::DarkOrange
         Set-Tab1ControlsEnabled $true
         return
@@ -1610,6 +1617,7 @@ function Scan-BrowserProcesses {
     }
 
     $lblStatus.Text = "Ditemukan $($results.Count) proses (Tab/Ekstensi). Centang yang ingin dihentikan, lalu klik 'Kill Proses Terpilih'."
+    if ($outOfRange -gt 0) { $lblStatus.Text += " $($outOfRange) proses di luar rentang tidak ditampilkan." }
     $lblStatus.ForeColor = [System.Drawing.Color]::DimGray
 
     Set-Tab1ControlsEnabled $true
@@ -1810,14 +1818,20 @@ function Scan-TopProcesses {
         $onlyHung = [bool]$chkOnlyHung.Checked
 
         # 3. Ambil proses (Native .NET)
-        $allProcs = [System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.Id -ne 0 -and $_.Id -ne $script:MyPid }
-        
-        $ranked = $allProcs | Sort-Object WorkingSet64 -Descending
+        $allProcs = @([System.Diagnostics.Process]::GetProcesses() | Where-Object { $_.Id -ne 0 -and $_.Id -ne $script:MyPid })
+
+        $ranked = @()
+        foreach ($proc in $allProcs) {
+            $ram = [int64]0
+            try { $ram = [int64]$proc.WorkingSet64 } catch { $ram = [int64]0 }
+            $ranked += [PSCustomObject]@{ Proc = $proc; Ram = $ram }
+        }
+        $ranked = $ranked | Sort-Object Ram -Descending
 
         if ($onlyHung) {
-            $ranked = $ranked | Where-Object { 
-                try { $_.MainWindowHandle -ne 0 -and -not $_.Responding } catch { $false }
-            }
+            $ranked = @($ranked | Where-Object {
+                try { $_.Proc.MainWindowHandle -ne 0 -and -not $_.Proc.Responding } catch { $false }
+            })
         }
 
         if ($topN -le 0) { $topN = 10 }
@@ -1839,27 +1853,27 @@ function Scan-TopProcesses {
         $hungCount = 0
         $clbTop.BeginUpdate()
         try {
-            foreach ($p in $top) {
-                $ramMb = [math]::Round($p.WorkingSet64 / 1MB, 2)
+            foreach ($item in $top) {
+                $p = $item.Proc
+                $ramMb = [math]::Round($item.Ram / 1MB, 2)
                 $status = "N/A"
 
-                # Cek Responding hanya untuk proses yang punya window
-                if ($p.MainWindowHandle -ne 0) {
-                    try {
+                try {
+                    if ($p.MainWindowHandle -ne 0) {
                         if ($p.Responding) {
                             $status = "Normal"
                         } else {
                             $status = "TIDAK MERESPONS"
                             $hungCount++
                         }
-                    } catch {
-                        $status = "Error"
+                    } else {
+                        $status = "N/A (tanpa jendela)"
                     }
-                } else {
-                    $status = "N/A (tanpa jendela)"
+                } catch {
+                    $status = "Error"
                 }
 
-                $procName = $p.ProcessName
+                try { $procName = $p.ProcessName } catch { $procName = "?" }
                 if ($procName.Length -gt 22) { $procName = $procName.Substring(0, 22) }
 
                 $displayText = "{0,-22} | PID {1,-7} | {2,8} MB | {3}" -f $procName, $p.Id, $ramMb, $status
