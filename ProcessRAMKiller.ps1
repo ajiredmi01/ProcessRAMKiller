@@ -685,11 +685,43 @@ $innerContent
             $webBrowser.DocumentText = "<html><body style='font-family:sans-serif;text-align:center;padding:50px;'><h2>Sedang mengunduh Readme...</h2><p>Harap tunggu.</p></body></html>"
             [System.Windows.Forms.Application]::DoEvents()
 
-            $wc = New-Object System.Net.WebClient
-            $wc.Headers.Add("User-Agent", "Mozilla/5.0")
-            $wc.Encoding = [System.Text.Encoding]::UTF8
-            
-            $downloaded = $wc.DownloadString($readmeUrl)
+            $btnUpdate.Enabled = $false
+            $sync = [hashtable]::Synchronized(@{ Done = $false; Error = $null; Result = $null; Url = $readmeUrl })
+            $dlRunspace = [runspacefactory]::CreateRunspace()
+            $dlRunspace.Open()
+            $dlPs = [powershell]::Create()
+            $dlPs.Runspace = $dlRunspace
+            [void]$dlPs.AddScript({
+                param($state)
+                try {
+                    $req = [System.Net.HttpWebRequest]::Create($state.Url)
+                    $req.Timeout = 10000
+                    $req.ReadWriteTimeout = 10000
+                    $req.UserAgent = "Mozilla/5.0"
+                    $resp = $req.GetResponse()
+                    $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                    $state.Result = $reader.ReadToEnd()
+                    $reader.Close()
+                    $resp.Close()
+                } catch {
+                    $state.Error = $_.Exception.Message
+                } finally {
+                    $state.Done = $true
+                }
+            }).AddArgument($sync)
+            [void]$dlPs.BeginInvoke()
+
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            while (-not $sync.Done -and [DateTime]::UtcNow -lt $deadline) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 50
+            }
+            try { $dlPs.Stop() } catch {}
+            try { $dlPs.Dispose(); $dlRunspace.Dispose() } catch {}
+
+            if (-not $sync.Done) { throw "Waktu unduh habis (15 detik)." }
+            if ($sync.Error) { throw $sync.Error }
+            $downloaded = $sync.Result
             
             if ([string]::IsNullOrWhiteSpace($downloaded) -or $downloaded.Length -lt 50) { throw "Konten kosong." }
 
@@ -1036,8 +1068,6 @@ $menuItemCpuGraph.Add_CheckedChanged({
 $menuItemDiskIoGraph.Add_CheckedChanged({
     try { if (Get-Command Update-GraphSidebarSize -ErrorAction SilentlyContinue) { Update-GraphSidebarSize } } catch {}
 })
-$menuItemMinimizeToTray = New-Object System.Windows.Forms.ToolStripMenuItem
-$menuItemHideToTray = New-Object System.Windows.Forms.ToolStripMenuItem
 $form.Controls.Add($menuStrip)
 $form.MainMenuStrip = $menuStrip
 
@@ -3211,132 +3241,6 @@ try {
 }
 
 # ------ Event Paint Panel Memory
-
-# ======================================================================
-# FUNGSI GAMBAR GRAFIK (dipindah ke ATAS sebelum Add_Paint dipanggil)
-# ======================================================================
-function Draw-MemGraph {
-    param($g, [int]$w, [int]$h)
-    $T = [double]$script:MemGraphSeconds
-    $span = $w - 1
-    $purple = [System.Drawing.Color]::FromArgb(139, 18, 174)
-    $gridPen   = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(228, 208, 236), 1)
-    $linePen   = New-Object System.Drawing.Pen($purple, 1.6)
-    $borderPen = New-Object System.Drawing.Pen($purple, 1)
-    $fillBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(75, 139, 18, 174))
-    $textBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(120, 70, 100))
-    $font      = New-Object System.Drawing.Font("Segoe UI", 7.5)
-
-    try {
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $g.Clear([System.Drawing.Color]::FromArgb(250, 243, 252))
-
-        foreach ($f in @(0.25, 0.5, 0.75)) {
-            $y = ($h - 1) - ($f * ($h - 1))
-            $g.DrawLine($gridPen, [single]0, [single]$y, [single]$span, [single]$y)
-        }
-        for ($j = 1; $j -lt 10; $j++) {
-            $x = $span - (($j / 10.0) * $span)
-            $g.DrawLine($gridPen, [single]$x, [single]0, [single]$x, [single]($h - 1))
-        }
-
-        $count = $script:MemHistory.Count
-        if ($count -ge 2) {
-            $tNow = $script:MemTimes[$count - 1]
-            $startIdx = 0
-            $use = $count
-            $oldestTime = $script:MemTimes[$startIdx]
-            $actualSpan = $tNow - $oldestTime
-            if ($actualSpan -lt $T -and $actualSpan -gt 0) { $effectiveT = $actualSpan } else { $effectiveT = $T }
-            $pts = New-Object 'System.Drawing.PointF[]' $use
-            for ($k = 0; $k -lt $use; $k++) {
-                $idx = $startIdx + $k
-                $age = $tNow - $script:MemTimes[$idx]
-                $x = $span - (($age / $effectiveT) * $span)
-                if ($x -lt 0) { $x = 0 }
-                $y = ($h - 1) - (($script:MemHistory[$idx] / 100.0) * ($h - 1))
-                $pts[$k] = New-Object System.Drawing.PointF([single]$x, [single]$y)
-            }
-            $poly = New-Object 'System.Drawing.PointF[]' ($use + 2)
-            $poly[0] = New-Object System.Drawing.PointF($pts[0].X, [single]($h - 1))
-            for ($k = 0; $k -lt $use; $k++) { $poly[$k + 1] = $pts[$k] }
-            $poly[$use + 1] = New-Object System.Drawing.PointF($pts[$use - 1].X, [single]($h - 1))
-            $g.FillPolygon($fillBrush, $poly)
-            $g.DrawLines($linePen, $pts)
-        }
-
-        $g.DrawString("Penggunaan memori", $font, $textBrush, [single]3, [single]2)
-        $totalText = ("{0:N1} GB" -f ($script:MemTotalBytes / 1GB))
-        $szTotal = $g.MeasureString($totalText, $font)
-        $g.DrawString($totalText, $font, $textBrush, [single]($w - $szTotal.Width - 3), [single]2)
-        $g.DrawString("$($script:MemGraphSeconds) detik", $font, $textBrush, [single]3, [single]($h - 15))
-        $szZero = $g.MeasureString("0", $font)
-        $g.DrawString("0", $font, $textBrush, [single]($w - $szZero.Width - 3), [single]($h - 15))
-        $g.DrawRectangle($borderPen, 0, 0, ($w - 1), ($h - 1))
-    } finally {
-        $gridPen.Dispose(); $linePen.Dispose(); $borderPen.Dispose()
-        $fillBrush.Dispose(); $textBrush.Dispose(); $font.Dispose()
-    }
-}
-
-function Draw-GenericGraph {
-    param($g, [int]$w, [int]$h, [System.Collections.Generic.List[double][]]$Series, [double[]]$Times, [System.Drawing.Color[]]$Colors, [double]$MaxValue, [string]$UnitLabel)
-    $T = [double]$script:MemGraphSeconds
-    $span = $w - 1
-    $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(225, 225, 230), 1)
-    $font = New-Object System.Drawing.Font("Segoe UI", 7.5)
-    $textBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(110, 110, 115))
-
-    try {
-        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $g.Clear([System.Drawing.Color]::FromArgb(250, 250, 252))
-
-        foreach ($f in @(0.25, 0.5, 0.75)) {
-            $y = ($h - 1) - ($f * ($h - 1))
-            $g.DrawLine($gridPen, [single]0, [single]$y, [single]$span, [single]$y)
-        }
-        for ($j = 1; $j -lt 10; $j++) {
-            $x = $span - (($j / 10.0) * $span)
-            $g.DrawLine($gridPen, [single]$x, [single]0, [single]$x, [single]($h - 1))
-        }
-
-        $count = $Times.Count
-        if ($count -ge 2) {
-            $tNow = $Times[$count - 1]
-            $startIdx = 0
-            $use = $count
-            $oldestTime = $Times[$startIdx]
-            $actualSpan = $tNow - $oldestTime
-            if ($actualSpan -lt $T -and $actualSpan -gt 0) { $effectiveT = $actualSpan } else { $effectiveT = $T }
-
-            for ($s = 0; $s -lt $Series.Count; $s++) {
-                $hist = $Series[$s]
-                $pts = New-Object 'System.Drawing.PointF[]' $use
-                for ($k = 0; $k -lt $use; $k++) {
-                    $idx = $startIdx + $k
-                    $age = $tNow - $Times[$idx]
-                    $x = $span - (($age / $effectiveT) * $span)
-                    if ($x -lt 0) { $x = 0 }
-                    $val = [Math]::Min($hist[$idx], $MaxValue)
-                    $y = ($h - 1) - (($val / $MaxValue) * ($h - 1))
-                    $pts[$k] = New-Object System.Drawing.PointF([single]$x, [single]$y)
-                }
-                $linePen = New-Object System.Drawing.Pen($Colors[$s], 1.6)
-                $g.DrawLines($linePen, $pts)
-                $linePen.Dispose()
-            }
-        }
-
-        $g.DrawString($UnitLabel, $font, $textBrush, [single]3, [single]2)
-        $g.DrawString("$($script:MemGraphSeconds) detik", $font, $textBrush, [single]3, [single]($h - 15))
-        $borderPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(200, 200, 205), 1)
-        $g.DrawRectangle($borderPen, 0, 0, ($w - 1), ($h - 1))
-        $borderPen.Dispose()
-    } finally {
-        $gridPen.Dispose(); $font.Dispose(); $textBrush.Dispose()
-    }
-}
-
 
 # =====================================================================
 # FUNGSI GAMBAR (dideklarasikan SETELAH panel dibuat, SEBELUM Add_Paint)
