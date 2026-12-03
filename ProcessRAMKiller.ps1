@@ -916,6 +916,7 @@ function Show-StatsForm {
                     elseif ($type -match "Disk") { $li.ForeColor = [System.Drawing.Color]::DarkOrange }
                     elseif ($type -match "Lag") { $li.ForeColor = [System.Drawing.Color]::DodgerBlue }
                     elseif ($type -match "Korelasi") { $li.ForeColor = [System.Drawing.Color]::DarkMagenta }
+                    elseif ($type -match "Autokill") { $li.ForeColor = [System.Drawing.Color]::Red }
                     
                     [void]$lvStats.Items.Add($li)
                 }
@@ -1428,6 +1429,13 @@ function Show-PreferencesForm {
     $lblAutoKillSuffixPref.AutoSize = $true
     $prefForm.Controls.Add($lblAutoKillSuffixPref)
 
+    $chkOpenGifPref = New-Object System.Windows.Forms.CheckBox
+    $chkOpenGifPref.Text = "Buka file setelah selesai rekam GIF"
+    $chkOpenGifPref.Location = New-Object System.Drawing.Point(15, 214)
+    $chkOpenGifPref.AutoSize = $true
+    $chkOpenGifPref.Checked = ([int](Get-SavedSetting -Name "OpenGifAfterRecord" -Default 0)) -ne 0
+    $prefForm.Controls.Add($chkOpenGifPref)
+
     # --- Pengaturan FPS GIF ---
     $lblFpsPref = New-Object System.Windows.Forms.Label
     $lblFpsPref.Text = "Kecepatan Rekam (FPS):"
@@ -1461,6 +1469,7 @@ function Show-PreferencesForm {
         Save-Setting -Name "GifPath" -Value $txtGifPath.Text
         Save-Setting -Name "GifFps" -Value $cmbFpsPref.SelectedItem.ToString()
         Save-Setting -Name "AutoKillThreshold" -Value ([int]($cmbAutoKillPref.SelectedItem.ToString().TrimEnd('x')))
+        Save-Setting -Name "OpenGifAfterRecord" -Value ([int]$chkOpenGifPref.Checked)
         $prefForm.Close()
     })
     $prefForm.Controls.Add($btnSave)
@@ -3086,6 +3095,9 @@ $btnRecordGif.Add_Click({
             try {
                 if ($script:GifFrames.Count -gt 0) {
                     Save-AnimatedGifWpf -Frames $script:GifFrames -FilePath $fullPath -DelayMs $delayMs
+                    if (([int](Get-SavedSetting -Name "OpenGifAfterRecord" -Default 0)) -ne 0) {
+                        try { Invoke-Item -LiteralPath $fullPath } catch {}
+                    }
                     [System.Windows.Forms.MessageBox]::Show("Animasi GIF ($DurationSec detik) berhasil disimpan di:`n$fullPath", "Sukses", "OK", "Information") | Out-Null
                 }
             } catch {
@@ -3565,6 +3577,7 @@ $script:ConsecutiveHigh  = 0
 $script:ConsecutiveNormal = 0
 $script:LastAlertTime    = [DateTime]::MinValue
 $script:SuspectPid       = $null
+$script:SuspectNotifyCounts = @{}
 $script:SuspectName      = $null
 $script:SuspectIsBrowserTab = $false
 $script:BrowserExeNames        = @("chrome", "msedge", "firefox")
@@ -3721,9 +3734,9 @@ function Invoke-SystemMonitorCheck {
         if ($script:ConsecutiveNormal -ge 2) {
             $script:ConsecutiveHigh = 0
             Set-BannerState -State 'normal' -Text "Monitoring sistem: Normal"
+            $script:SuspectNotifyCounts.Clear()
         }
     }
-    $requiredConsec = [int](Get-SavedSetting -Name "AutoKillThreshold" -Default 3)
     $cooldownOk = ($now - $script:LastAlertTime).TotalSeconds -ge 20
     $autoKillThresh = [int](Get-SavedSetting -Name "AutoKillThreshold" -Default 3)
     $requiredConsec = $autoKillThresh
@@ -3763,6 +3776,35 @@ function Invoke-SystemMonitorCheck {
             $logLine = "[{0}] [{1}] {2}" -f (Get-Date -Format "HH:mm:ss"), $reasonTag, $msg
             $lstAlertLog.Items.Insert(0, $logLine)
             try { [System.Media.SystemSounds]::Exclamation.Play() } catch {}
+
+            $notifKey = [int]$suspect.Id
+            $notifCount = 1
+            if ($script:SuspectNotifyCounts.ContainsKey($notifKey)) { $notifCount = [int]$script:SuspectNotifyCounts[$notifKey] + 1 }
+            $script:SuspectNotifyCounts[$notifKey] = $notifCount
+            if ($script:notifyIcon) {
+                $script:notifyIcon.BalloonTipTitle = "PC Terasa Berat ($notifCount/$autoKillThresh)"
+                $script:notifyIcon.BalloonTipText = $msg
+                $script:notifyIcon.ShowBalloonTip(5000)
+            }
+            if ($chkAutoKillSuspect.Checked -and $script:SuspectIsBrowserTab -and $notifCount -ge $autoKillThresh) {
+                if (-not $script:AutoKillExemptPids.Contains($notifKey)) {
+                    try {
+                        Stop-Process -Id $notifKey -Force -ErrorAction Stop
+                        Add-WarningEvent -Type "Autokill" -Message "$($suspect.Name) (PID $notifKey) dihentikan otomatis setelah $notifCount notifikasi."
+                        $script:SuspectNotifyCounts.Remove($notifKey)
+                        $killMsg = "Autokill: tab browser $($suspect.Name) (PID $notifKey) dihentikan otomatis setelah $notifCount notifikasi."
+                        $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [AUTOKILL] $killMsg")
+                        Set-BannerState -State 'normal' -Text "Autokill: $($suspect.Name) (PID $notifKey) dihentikan otomatis."
+                        if ($script:notifyIcon) {
+                            $script:notifyIcon.BalloonTipTitle = "Autokill"
+                            $script:notifyIcon.BalloonTipText = $killMsg
+                            $script:notifyIcon.ShowBalloonTip(5000)
+                        }
+                    } catch {
+                        $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [AUTOKILL] Gagal menghentikan PID ${notifKey}: $($_.Exception.Message)")
+                    }
+                }
+            }
         }
         $script:LastAlertTime = $now
         $script:ConsecutiveHigh = 0
