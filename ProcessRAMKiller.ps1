@@ -3578,6 +3578,7 @@ $script:ConsecutiveNormal = 0
 $script:LastAlertTime    = [DateTime]::MinValue
 $script:SuspectPid       = $null
 $script:SuspectNotifyCounts = @{}
+$script:CriticalSystemNames = @("MemCompression", "Memory Compression", "System", "Secure System", "Registry", "Idle", "csrss", "wininit", "winlogon", "services", "lsass", "smss")
 $script:SuspectName      = $null
 $script:SuspectIsBrowserTab = $false
 $script:BrowserExeNames        = @("chrome", "msedge", "firefox")
@@ -3697,6 +3698,10 @@ function Invoke-SystemMonitorCheck {
     $cpuRanked = @()
     foreach ($p in $currentProcs) {
         if ($null -eq $p.CPU) { continue }
+        if ($script:CriticalSystemNames -contains $p.ProcessName) {
+            $script:PrevCpuSamples[$p.Id] = $p.CPU
+            continue
+        }
         $prevCpu = $script:PrevCpuSamples[$p.Id]
         if ($null -ne $prevCpu) {
             $deltaSec = $p.CPU - $prevCpu
@@ -3714,7 +3719,8 @@ function Invoke-SystemMonitorCheck {
     }
     $script:PrevSampleTime = $now
     $topCpuProc = $cpuRanked | Sort-Object PctCpu -Descending | Select-Object -First 1
-    $topRamProc = $currentProcs | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
+    $topRamProc = $currentProcs | Where-Object { $script:CriticalSystemNames -notcontains $_.ProcessName } | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
+    if (-not $topRamProc) { $topRamProc = $currentProcs | Sort-Object WorkingSet64 -Descending | Select-Object -First 1 }
     $isHighCpu   = $cpuTotal -ge [double]$numThreshCpu.Value
     $isLowMem    = $memPercentFree -le [double]$numThreshMem.Value
     $isUiLagging = $driftMs -ge [double]$numThreshDrift.Value
@@ -3782,12 +3788,16 @@ function Invoke-SystemMonitorCheck {
             if ($script:SuspectNotifyCounts.ContainsKey($notifKey)) { $notifCount = [int]$script:SuspectNotifyCounts[$notifKey] + 1 }
             $script:SuspectNotifyCounts[$notifKey] = $notifCount
             if ($script:notifyIcon) {
-                $script:notifyIcon.BalloonTipTitle = "PC Terasa Berat ($notifCount/$autoKillThresh)"
+                if ($chkAutoKillSuspect.Checked) {
+                    $script:notifyIcon.BalloonTipTitle = "PC Terasa Berat ($notifCount/$autoKillThresh)"
+                } else {
+                    $script:notifyIcon.BalloonTipTitle = "PC Terasa Berat (ke-$notifCount)"
+                }
                 $script:notifyIcon.BalloonTipText = $msg
                 $script:notifyIcon.ShowBalloonTip(5000)
             }
-            if ($chkAutoKillSuspect.Checked -and $script:SuspectIsBrowserTab -and $notifCount -ge $autoKillThresh) {
-                if (-not $script:AutoKillExemptPids.Contains($notifKey)) {
+            if ($chkAutoKillSuspect.Checked -and $notifCount -ge $autoKillThresh) {
+                if ($script:SuspectIsBrowserTab -and -not $script:AutoKillExemptPids.Contains($notifKey)) {
                     try {
                         Stop-Process -Id $notifKey -Force -ErrorAction Stop
                         Add-WarningEvent -Type "Autokill" -Message "$($suspect.Name) (PID $notifKey) dihentikan otomatis setelah $notifCount notifikasi."
@@ -3803,6 +3813,11 @@ function Invoke-SystemMonitorCheck {
                     } catch {
                         $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [AUTOKILL] Gagal menghentikan PID ${notifKey}: $($_.Exception.Message)")
                     }
+                } else {
+                    $script:SuspectNotifyCounts.Remove($notifKey)
+                    $skipReason = "bukan proses tab browser"
+                    if ($script:AutoKillExemptPids.Contains($notifKey)) { $skipReason = "ada di daftar 'Bebas autokill'" }
+                    $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [AUTOKILL] Dilewati untuk $($suspect.Name) (PID ${notifKey}): $skipReason. Counter notifikasi direset.")
                 }
             }
         }
