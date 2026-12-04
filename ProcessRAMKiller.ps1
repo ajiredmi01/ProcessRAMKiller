@@ -2385,8 +2385,54 @@ function Invoke-WakeScreen {
     } catch {}
 }
 
+function Test-ProcessIdentity {
+    param([int]$ProcessId, [string]$ProcessName)
+    if ($ProcessId -le 0) { return $false }
+    try {
+        $p = Get-Process -Id $ProcessId -ErrorAction Stop
+        return ($p.ProcessName -eq $ProcessName)
+    } catch { return $false }
+}
+
+function Test-IsOpenableBrowserProcess {
+    param([int]$ProcessId, [string]$ProcessName)
+    if ($script:BrowserExeNames -notcontains $ProcessName) { return $false }
+    try { $wmiProc = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction Stop } catch { return $false }
+    if (-not $wmiProc -or -not $wmiProc.CommandLine) { return $false }
+    $cmd = $wmiProc.CommandLine
+    if ($ProcessName -eq 'firefox') { return [bool]($cmd -match '-contentproc') }
+    return [bool](($cmd -match '--type=renderer') -or ($cmd -match '--extension-process'))
+}
+
+function Reset-SuspectPanel {
+    $script:SuspectPid = $null
+    $script:SuspectName = $null
+    $script:SuspectIsBrowserTab = $false
+    $btnOpenSuspect.Enabled = $false
+    $btnOpenSuspect.Text = "Buka Proses Tersangka"
+    $btnKillSuspect.Enabled = $false
+    $btnExcludeSuspect.Enabled = $false
+    $btnExcludeSuspect.Text = "Kecualikan Proses Ini"
+    $lblSuspect.Text = "Belum ada proses tersangka."
+    $lblSuspect.ForeColor = [System.Drawing.Color]::DimGray
+}
+
 function Open-ProcessWindow {
     param([int]$ProcessId, [string]$ProcessName, [bool]$RequireTabOrExtension = $false)
+
+    # ------ Verifikasi identitas proses dulu: PID bisa sudah dipakai ulang
+    # ------ oleh proses lain sejak data tersangka ditampilkan. Tanpa cek ini,
+    # ------ aksi 'Buka Proses' bisa mengarah ke proses yang salah.
+    if (-not (Test-ProcessIdentity -ProcessId $ProcessId -ProcessName $ProcessName)) {
+        [System.Windows.Forms.MessageBox]::Show(
+            $form,
+            "Proses '$ProcessName' (PID $ProcessId) sudah tidak berjalan, atau PID-nya sudah dipakai proses lain. Data yang tampil sudah basi -- silakan scan ulang atau tunggu deteksi tersangka berikutnya.",
+            "PID Tidak Valid",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        ) | Out-Null
+        return
+    }
 
     if ($RequireTabOrExtension -and -not (Test-IsOpenableBrowserProcess -ProcessId $ProcessId -ProcessName $ProcessName)) {
         [System.Windows.Forms.MessageBox]::Show(
@@ -2467,7 +2513,60 @@ function Open-ProcessWindow {
 
 $btnOpenSuspect.Add_Click({
     if (-not $script:SuspectPid) { return }
+    if (-not (Test-ProcessIdentity -ProcessId $script:SuspectPid -ProcessName $script:SuspectName)) {
+        [System.Windows.Forms.MessageBox]::Show($form, "Tersangka '$script:SuspectName' (PID $script:SuspectPid) sudah tidak berjalan, atau PID-nya sudah dipakai proses lain. Panel tersangka direset.", "Tersangka Sudah Tidak Ada",
+            [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+        Reset-SuspectPanel
+        return
+    }
     Open-ProcessWindow -ProcessId $script:SuspectPid -ProcessName $script:SuspectName -RequireTabOrExtension $true
+})
+
+$btnKillSuspect.Add_Click({
+    if (-not $script:SuspectPid) { return }
+    if (-not (Test-ProcessIdentity -ProcessId $script:SuspectPid -ProcessName $script:SuspectName)) {
+        [System.Windows.Forms.MessageBox]::Show($form, "Tersangka '$script:SuspectName' (PID $script:SuspectPid) sudah tidak berjalan, atau PID-nya sudah dipakai proses lain. Kill dibatalkan agar tidak salah sasaran. Panel tersangka direset.", "PID Tidak Valid",
+            [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+        Reset-SuspectPanel
+        return
+    }
+    $confirm = [System.Windows.Forms.MessageBox]::Show($form, "Hentikan proses '$script:SuspectName' (PID $script:SuspectPid) sekarang?", "Konfirmasi Kill",
+        [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    if ($confirm -ne "Yes") { return }
+    $killedName = $script:SuspectName
+    $killedPid = $script:SuspectPid
+    try {
+        Stop-Process -Id $killedPid -Force -ErrorAction Stop
+        $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [KILL] '$killedName' (PID $killedPid) dihentikan manual dari panel Tersangka.")
+        Add-WarningEvent -Type "Kill Manual" -Message "'$killedName' (PID $killedPid) dihentikan manual."
+        $script:SuspectNotifyCounts.Remove($killedPid)
+        Set-BannerState -State 'normal' -Text "Proses '$killedName' (PID $killedPid) dihentikan manual."
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show($form, "Gagal menghentikan proses '$killedName' (PID $killedPid): $($_.Exception.Message)", "Kill Gagal",
+            [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        return
+    }
+    Reset-SuspectPanel
+})
+
+$btnExcludeSuspect.Add_Click({
+    if (-not $script:SuspectPid) { return }
+    if (-not (Test-ProcessIdentity -ProcessId $script:SuspectPid -ProcessName $script:SuspectName)) {
+        [System.Windows.Forms.MessageBox]::Show($form, "Tersangka '$script:SuspectName' (PID $script:SuspectPid) sudah tidak berjalan, atau PID-nya sudah dipakai proses lain. Panel tersangka direset.", "PID Tidak Valid",
+            [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
+        Reset-SuspectPanel
+        return
+    }
+    if (-not $script:AutoKillExemptPids.Contains($script:SuspectPid)) {
+        [void]$script:AutoKillExemptPids.Add($script:SuspectPid)
+        $script:AutoKillExemptInfo[$script:SuspectPid] = $script:SuspectName
+        $lstAlertLog.Items.Insert(0, "[$(Get-Date -Format 'HH:mm:ss')] [AUTOKILL] '$script:SuspectName' (PID $script:SuspectPid) dibebaskan dari Autokill (dari panel Tersangka). Tetap dipantau.")
+    }
+    $lblSuspect.Text = "Proses '$script:SuspectName' (PID $script:SuspectPid) dibebaskan dari Autokill. Tetap dipantau di Monitor Sistem."
+})
+
+$btnClearLog.Add_Click({
+    $lstAlertLog.Items.Clear()
 })
 
 # =========================================================================
@@ -3875,6 +3974,7 @@ function Invoke-SystemMonitorCheck {
             $script:ConsecutiveHigh = 0
             Set-BannerState -State 'normal' -Text "Monitoring sistem: Normal"
             $script:SuspectNotifyCounts.Clear()
+            Reset-SuspectPanel
         }
     }
     $cooldownOk = ($now - $script:LastAlertTime).TotalSeconds -ge 20
