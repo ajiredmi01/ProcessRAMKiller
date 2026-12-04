@@ -987,7 +987,19 @@ function Show-StatsForm {
     })
 
     # Panggil load saat form dibuka
-    $cmbRange.Add_SelectedIndexChanged({ & $loadStats })
+    $cmbRange.Add_SelectedIndexChanged({
+        try {
+            $statForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+            $lvStats.Items.Clear()
+            $lblStatus.Text = "Memuat statistik ($($cmbRange.SelectedItem))..."
+            $lblStatus.ForeColor = [System.Drawing.Color]::DodgerBlue
+            [System.Windows.Forms.Application]::DoEvents()
+            & $loadStats
+        } finally {
+            $statForm.Cursor = [System.Windows.Forms.Cursors]::Default
+            $lblStatus.ForeColor = [System.Drawing.SystemColors]::ControlText
+        }
+    })
     & $loadStats
 
     [void]$statForm.ShowDialog()
@@ -4072,6 +4084,11 @@ $trayItemAutoKill = New-Object System.Windows.Forms.ToolStripMenuItem
 $trayItemAutoKill.Text = "Aktifkan Autokill Tersangka Tab"
 $trayItemAutoKill.CheckOnClick = $true
 [void]$script:trayMenu.Items.Add($trayItemAutoKill)
+$script:trayItemAutoKill.Add_CheckedChanged({
+    try {
+        if ($null -ne $chkAutoKillSuspect) { $chkAutoKillSuspect.Checked = $script:trayItemAutoKill.Checked }
+    } catch {}
+})
 
 [void]$script:trayMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $trayItemUptime = New-Object System.Windows.Forms.ToolStripMenuItem
