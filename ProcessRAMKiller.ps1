@@ -2417,6 +2417,107 @@ function Reset-SuspectPanel {
     $lblSuspect.ForeColor = [System.Drawing.Color]::DimGray
 }
 
+function Show-TabPicker {
+    param([System.Collections.Generic.List[IntPtr]]$Hwnds, [string]$ProcessName, [int]$SuspectPid)
+
+    try {
+        if (-not ("System.Windows.Automation.AutomationElement" -as [type])) {
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+        }
+    } catch { return $false }
+
+    # ------ Baca daftar tab (UI Automation) dari tiap window browser yang
+    # ------ barusan dimunculkan. Renderer PID tidak punya window sendiri dan
+    # ------ tidak ada API resmi pemetaan PID->tab, jadi ini membantu user
+    # ------ lompat manual dengan cepat: klik judul tab -> tab langsung aktif.
+    $form.UseWaitCursor = $true
+    [System.Windows.Forms.Application]::DoEvents()
+
+    $script:TabPickerTargets = @()
+    foreach ($hw in $Hwnds) {
+        try {
+            $winEl = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+            $winTitle = $winEl.Current.Name
+            if ([string]::IsNullOrWhiteSpace($winTitle)) { $winTitle = "(window tanpa judul)" }
+            $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+            foreach ($t in $winEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
+                try {
+                    $tabName = $t.Current.Name
+                    if ([string]::IsNullOrWhiteSpace($tabName)) { $tabName = "(tanpa judul)" }
+                    $script:TabPickerTargets += [PSCustomObject]@{ Hw = $hw; WindowTitle = $winTitle; Tab = $tabName; Element = $t }
+                } catch {}
+            }
+        } catch {}
+    }
+
+    $form.UseWaitCursor = $false
+    if ($script:TabPickerTargets.Count -eq 0) { return $false }
+
+    $picker = New-Object System.Windows.Forms.Form
+    $picker.Text = "Pilih Tab $ProcessName -- Tersangka PID $SuspectPid"
+    $picker.Size = New-Object System.Drawing.Size(600, 440)
+    $picker.StartPosition = "CenterParent"
+    $picker.TopMost = $true
+
+    $lblHint = New-Object System.Windows.Forms.Label
+    $lblHint.Text = "Klik ganda baris di bawah untuk langsung lompat ke tab itu. Tab tersangka (PID $SuspectPid) ada di salah satunya."
+    $lblHint.Location = New-Object System.Drawing.Point(12, 10)
+    $lblHint.Size = New-Object System.Drawing.Size(560, 20)
+
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.View = "Details"
+    $lv.FullRowSelect = $true
+    $lv.MultiSelect = $false
+    $lv.HideSelection = $false
+    $lv.Location = New-Object System.Drawing.Point(12, 35)
+    $lv.Size = New-Object System.Drawing.Size(560, 320)
+    [void]$lv.Columns.Add("Judul Tab", 380)
+    [void]$lv.Columns.Add("Window", 160)
+
+    foreach ($target in $script:TabPickerTargets) {
+        $li = New-Object System.Windows.Forms.ListViewItem($target.Tab)
+        [void]$li.SubItems.Add($target.WindowTitle)
+        [void]$lv.Items.Add($li)
+    }
+
+    $btnFocus = New-Object System.Windows.Forms.Button
+    $btnFocus.Text = "Fokuskan Tab Terpilih"
+    $btnFocus.Location = New-Object System.Drawing.Point(12, 365)
+    $btnFocus.Size = New-Object System.Drawing.Size(180, 30)
+
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = "Tutup"
+    $btnClose.Location = New-Object System.Drawing.Point(480, 365)
+    $btnClose.Size = New-Object System.Drawing.Size(92, 30)
+
+    $picker.Controls.AddRange(@($lblHint, $lv, $btnFocus, $btnClose))
+
+    $focusTab = {
+        if ($lv.SelectedItems.Count -eq 0) { return }
+        $idx = $lv.SelectedItems[0].Index
+        if ($idx -ge $script:TabPickerTargets.Count) { return }
+        $target = $script:TabPickerTargets[$idx]
+        try {
+            [Win32Api]::ShowWindowAsync($target.Hw, 9) | Out-Null
+            [Win32Api]::SetForegroundWindow($target.Hw) | Out-Null
+            try {
+                $selPat = $target.Element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                $selPat.Select()
+            } catch {}
+        } catch {}
+        $picker.Close()
+    }
+
+    $lv.Add_DoubleClick($focusTab)
+    $btnFocus.Add_Click($focusTab)
+    $btnClose.Add_Click({ $picker.Close() })
+
+    [void]$picker.ShowDialog($form)
+    $picker.Dispose()
+    return $true
+}
+
 function Open-ProcessWindow {
     param([int]$ProcessId, [string]$ProcessName, [bool]$RequireTabOrExtension = $false)
 
@@ -2501,13 +2602,17 @@ function Open-ProcessWindow {
     [Win32Api]::SetForegroundWindow($windows[0]) | Out-Null
 
     if ($windows.Count -gt 1) {
-        [System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "Ditemukan $($windows.Count) window untuk browser '$ProcessName'. Semuanya sudah dimunculkan ke layar -- tab tersangka (PID $ProcessId) kemungkinan ada di salah satunya (Windows tidak menyediakan cara resmi untuk tahu window mana persisnya dari luar browser).",
-            "Beberapa Window Ditemukan",
-            [System.Windows.Forms.MessageBoxButtons]::OK,
-            [System.Windows.Forms.MessageBoxIcon]::Information
-        ) | Out-Null
+        $handled = $false
+        try { $handled = Show-TabPicker -Hwnds $windows -ProcessName $ProcessName -SuspectPid $ProcessId } catch {}
+        if (-not $handled) {
+            [System.Windows.Forms.MessageBox]::Show(
+                $form,
+                "Ditemukan $($windows.Count) window untuk browser '$ProcessName'. Semuanya sudah dimunculkan ke layar -- tab tersangka (PID $ProcessId) kemungkinan ada di salah satunya (Windows tidak menyediakan cara resmi untuk tahu window mana persisnya dari luar browser).",
+                "Beberapa Window Ditemukan",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information
+            ) | Out-Null
+        }
     }
 }
 
