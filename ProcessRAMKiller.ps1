@@ -373,7 +373,19 @@ if (-not $script:IsAdmin) {
 
 $script:SingleInstanceMutexName = "Global\ProcessRAMKiller_SingleInstance_Mutex"
 $script:createdNewInstance = $false
-$script:appMutex = New-Object System.Threading.Mutex($true, $script:SingleInstanceMutexName, [ref]$script:createdNewInstance)
+try {
+    $script:appMutex = New-Object System.Threading.Mutex($true, $script:SingleInstanceMutexName, [ref]$script:createdNewInstance)
+} catch {
+    # Kalau mutex gagal dibuat/diakses, tidak ada jaminan single-instance --
+    # amannya keluar daripada jalan dobel (mis. nama dipakai objek lain).
+    [System.Windows.Forms.MessageBox]::Show(
+        "Tidak bisa memverifikasi single-instance (mutex sistem gagal dibuat). Agar aman tidak jalan dobel, aplikasi keluar. Kalau kamu yakin Process RAM Killer tidak sedang berjalan, tunggu beberapa detik lalu coba lagi.",
+        "Gagal Verifikasi Instance",
+        [System.Windows.Forms.MessageBoxButtons]::OK,
+        [System.Windows.Forms.MessageBoxIcon]::Warning
+    ) | Out-Null
+    [System.Environment]::Exit(1)
+}
 
 if (-not $script:createdNewInstance) {
     [System.Windows.Forms.MessageBox]::Show(
@@ -382,7 +394,7 @@ if (-not $script:createdNewInstance) {
         [System.Windows.Forms.MessageBoxButtons]::OK,
         [System.Windows.Forms.MessageBoxIcon]::Information
     ) | Out-Null
-    exit
+    [System.Environment]::Exit(0)
 }
 
 # ------ Simpan mapping displayText -> PID untuk masing-masing tab
