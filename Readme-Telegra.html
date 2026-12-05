@@ -1,0 +1,65 @@
+<h3>Apa itu ProcessRAMKiller?</h3>
+<p>ProcessRAMKiller adalah aplikasi GUI Windows (PowerShell + WinForms, satu file) untuk <b>memantau dan mengakhiri proses rakus RAM/CPU</b> — mulai dari tab browser yang "nyurruput" sampai proses apa pun yang membuat PC terasa berat. Gratis, tanpa instalasi, cukup 2 file: <code>ProcessRAMKiller.exe</code> + icon.</p>
+<p>Repo: <a href="https://github.com/ajiredmi01/ProcessRAMKiller">github.com/ajiredmi01/ProcessRAMKiller</a></p>
+<hr>
+<h3>Fitur Utama</h3>
+<h4>Tab 1 — Browser Process Killer</h4>
+<ul>
+<li>Scan proses <b>Tab &amp; Ekstensi</b> Chrome, Edge, dan Firefox berdasarkan rentang RAM (min–maks MB)</li>
+<li>Deteksi RAM live per proses (bukan data CIM yang basi), proses di luar rentang tetap dilaporkan</li>
+<li>Kill per proses atau massal, plus <b>"Buka Proses"</b> untuk lompat ke window/tab browser yang menyembunyikan tab rakus itu</li>
+<li>Bebas-autokill: tandai tab tertentu agar tidak pernah di-kill otomatis</li>
+</ul>
+<h4>Tab 2 — Top Proses (Semua)</h4>
+<ul>
+<li>Top-N proses pemakan RAM terbesar di seluruh sistem (bukan cuma browser)</li>
+<li>Deteksi status <b>"Tidak Merespons"</b> (Not Responding)</li>
+</ul>
+<h4>Tab 3 — Monitor Sistem</h4>
+<ul>
+<li>Deteksi otomatis saat PC terasa berat: <b>CPU total, RAM, dan lag UI</b> (drift timer)</li>
+<li>Banner peringatan + notifikasi balon tray + meter grafik realtime</li>
+<li><b>Tersangka</b>: proses paling dicurigai ditampilkan lengkap (nama, PID, CPU, RAM) dengan tombol <b>Kill Sekarang</b>, <b>Buka Proses</b>, dan <b>Kecualikan</b></li>
+<li><b>Autokill</b>: setelah N× notifikasi (diatur, default 3×), tab browser tersangka diakhiri otomatis — dengan blacklist proses sistem kritik (Memory Compression, lsass, csrss, dll.) agar tidak pernah salah sasaran</li>
+<li><b>Riwayat Peringatan</b>: log berwarna; klik item untuk melihat detail kasus + status proses saat ini</li>
+</ul>
+<h4>Tab 4 — Monitor Disk</h4>
+<ul>
+<li>Pantau ruang kosong semua drive fixed + aktivitas Disk I/O</li>
+</ul>
+<h4>Statistik Peringatan</h4>
+<ul>
+<li>Rekap kejadian per kategori (CPU/RAM/Disk/Lag/Korelasi/Autokill/Kill Manual)</li>
+<li>Filter <b>rentang waktu</b>: Semua, 1 Menit, 10 Menit, 1 Jam, 1 Hari, 1 Minggu — lengkap dengan indikator loading saat mengganti rentang</li>
+<li>Tersimpan di Registry + CSV; tombol Reset untuk menghapus semuanya</li>
+</ul>
+<h4>Preferensi &amp; Tray</h4>
+<ul>
+<li>Ambang CPU/RAM/lag/disk, jumlah notifikasi sebelum autokill, dan lainnya — tersimpan permanen di Registry</li>
+<li>Checkbox "buka file setelah selesai rekam GIF"</li>
+<li>Ikon tray dengan grafik memori, minimize ke tray, toggle <b>Monitoring</b> dan <b>Autokill</b> langsung dari tray — tersinkron dua arah dengan Tab 3</li>
+</ul>
+<hr>
+<h3>Cara Menjalankan</h3>
+<h4>Dari source (butuh PowerShell 5.1)</h4>
+<pre>powershell.exe -ExecutionPolicy Bypass -File .\ProcessRAMKiller.ps1</pre>
+<h4>Build menjadi EXE</h4>
+<p>Butuh internet saat build pertama (instal modul ps2exe):</p>
+<pre>powershell.exe -ExecutionPolicy Bypass -File .\Build.ps1</pre>
+<p>Hasil: <code>ProcessRAMKiller.exe</code> dengan icon sendiri dan manifest <b>requireAdmin</b> (UAC muncul otomatis).</p>
+<hr>
+<h3>Catatan Penting</h3>
+<ul>
+<li><b>Wajib Administrator</b> — dibutuhkan untuk membaca semua proses dan mengakhiri proses lain</li>
+<li><b>Single-instance</b>: dijalankan dua kali? Instance kedua hanya menampilkan pesan lalu menutup diri (mutex sistem, berlaku lintas sesi)</li>
+<li>Nama exe <b>harus</b> <code>ProcessRAMKiller.exe</code> — jangan di-rename</li>
+<li>Aplikasi mengunci dirinya sendiri: PID-nya tidak akan pernah muncul di daftar kill atau menjadi tersangka</li>
+<li>Riwayat statistik tersimpan di <code>%LOCALAPPDATA%\ProcessRAMKiller\WarningStats\warning_events.csv</code></li>
+</ul>
+<h3>Batasan yang Jujur</h3>
+<ul>
+<li>Fitur "Buka Proses" membuka <b>window browser</b> yang menaungi tab tersangka — Windows tidak menyediakan API resmi pemetaan PID renderer → tab. Untuk banyak window, tool menampilkan <b>daftar judul tab</b> via UI Automation: klik ganda judul untuk langsung lompat ke tab itu</li>
+<li>Autokill hanya menyasar proses Tab/Ekstensi browser — proses sistem kritik selalu dilewati</li>
+</ul>
+<hr>
+<p>Unduh / kontribusi: <a href="https://github.com/ajiredmi01/ProcessRAMKiller">github.com/ajiredmi01/ProcessRAMKiller</a></p>
